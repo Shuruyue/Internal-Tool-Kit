@@ -79,7 +79,8 @@ class LoginThrottle:
     # keys never collide: a username typed as "client:..." becomes "user:client:..."
     @staticmethod
     def _user(username: str) -> str:
-        return "user:" + normalize_username(username)[:MAX_USERNAME]     # no username is longer: keep keys short
+        # keep keys short, but one character longer than any username, so that no overlong name counts for a real one
+        return "user:" + normalize_username(username)[:MAX_USERNAME + 1]
 
     @staticmethod
     def _client(client: str) -> str:

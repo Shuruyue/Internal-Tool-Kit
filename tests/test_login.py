@@ -321,6 +321,7 @@ def test_an_overlong_username_does_not_fill_the_memory(clock):
     t = LoginThrottle(attempts=1, clock=clock)
     t.failure("x" * 1_000_000)
     assert max(map(len, t.store)) < 100 and t.is_paused("x" * 1_000_000)
+    assert not t.is_paused("x" * 64)                    # the longest name an account can have is not affected
 
 
 def test_the_dummys_password_opens_nothing(store, clock, monkeypatch):
