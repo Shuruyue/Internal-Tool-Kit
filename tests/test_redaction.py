@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from internal_tool_kit import ai
@@ -5,7 +7,9 @@ from internal_tool_kit.redaction import Redactor, valid_luhn, valid_tax_id, vali
 
 
 @pytest.mark.parametrize("text, ok", [("A123456789", True), ("A123456788", False), ("a123456789", False),
-                                      ("A323456789", False), ("A12345678", False)])
+                                      ("A323456789", False), ("A12345678", False),
+                                      ("A800000014", True), ("AB23456789", True), ("AB23456788", False),
+                                      ("AE23456789", False)])
 def test_taiwan_id_check_digit(text, ok):
     assert valid_tw_id(text) is ok
 
@@ -35,9 +39,14 @@ def kinds(text, **terms):
     ("mail anna.lee+work@example.co.uk now", "EMAIL"),
     ("手機 0912-345-678", "PHONE"), ("手機0912345678。", "PHONE"), ("call +886 912 345 678", "PHONE"),
     ("市話 (02) 2345-6789", "PHONE"), ("市話 02-2345-6789", "PHONE"), ("tel 04 2345 6789", "PHONE"),
-    ("UK +44 20 7946 0958", "PHONE"),
-    ("身分證A123456789號", "TWID"), ("居留證 A800000014", "TWID"),
+    ("UK +44 20 7946 0958", "PHONE"), ("+1 (415) 555-2671", "PHONE"), ("(+886) 912-345-678", "PHONE"),
+    ("+886 (0)2 2345 6789", "PHONE"), ("市話 0223456789", "PHONE"), ("０９１２－３４５－６７８", "PHONE"),
+    ("苗栗 037-123456", "PHONE"), ("台東 (089)123-456", "PHONE"), ("金門 082 312345", "PHONE"),
+    ("馬祖 0836-22345", "PHONE"), ("南投 049-2345678", "PHONE"), ("0912.345.678", "PHONE"),
+    ("身分證A123456789號", "TWID"), ("居留證 A800000014", "TWID"), ("id a123456789", "TWID"),
+    ("舊式居留證 AB23456789", "TWID"),
     ("統編：04595257", "TAXID"), ("統一編號 04595257", "TAXID"), ("VAT No. 04595257", "TAXID"),
+    ("統編為 04595257", "TAXID"), ("統一編號（VAT）：04595257", "TAXID"), ("Tax ID No. 04595257", "TAXID"),
     ("card 4111 1111 1111 1111", "CARD"), ("4111-1111-1111-1111", "CARD"),
 ])
 def test_each_kind_is_detected(text, kind):
@@ -48,6 +57,7 @@ def test_each_kind_is_detected(text, kind):
     "meeting on 2026-11-13 at 14:30", "budget 12345678 NTD", "order 04595257 shipped",   # bare 8 digits: not a tax id
     "version 3.12.16", "A123456788 is not an ID", "room B1-203", "4111 1111 1111 1112",
     "progress 70% by week 46", "ISO 9001:2015", "the ratio 0.912345678",
+    "from -350 to +120 mV", "+12.5 +350 +7 +1200", "private 04595257", "lots 2019 2020 2021 2022",
 ])
 def test_ordinary_text_is_left_alone(text):
     assert kinds(text) == {}
@@ -129,3 +139,30 @@ def test_latin_terms_match_whole_words_only(text, found):
 def test_chinese_terms_match_inside_longer_text():
     assert Redactor({"NAME": ["小明"]}).redact("請王小明回覆").text == "請王[NAME_1]回覆"
     assert Redactor({"CLIENT": ["台灣Acme"]}).redact("台灣Acme公司").text == "[CLIENT_1]公司"
+
+
+@pytest.mark.parametrize("before, number, after", [
+    ("", "4111 1111 1111 1111", " 12/27"), ("", "4111 1111 1111 1111", " 123"), ("", "4111111111111111", " 12/27 123"),
+    ("2 ", "4111 1111 1111 1111", ""), ("1234 ", "4111 1111 1111 1111", ""), ("", "3782 822463 10005", " 1234")])
+def test_a_card_number_is_found_beside_other_numbers(before, number, after):
+    r = Redactor().redact(before + number + after)
+    assert r.text == before + "[CARD_1]" + after and r.mapping == {"[CARD_1]": number}
+
+
+def test_overlapping_finds_become_one_placeholder_and_nothing_is_left_over():
+    r = Redactor({"ADDRESS": ["台北市信義路", "信義路五段7號"]}).redact("寄到台北市信義路五段7號。")
+    assert r.text == "寄到[ADDRESS_1]。" and r.restore(r.text) == "寄到台北市信義路五段7號。"
+    r = Redactor({"NAME": ["Lin Mei"]}).redact("Lin Mei.lin@example.com")
+    assert r.text == "[NAME_1]" and r.restore("[NAME_1]") == "Lin Mei.lin@example.com"
+
+
+def test_terms_match_in_full_width_and_the_original_is_restored():
+    r = Redactor({"CLIENT": ["Acme", "Ｂｅｔａ"]}).redact("ＡＣＭＥ 與 beta")
+    assert r.text == "[CLIENT_1] 與 [CLIENT_2]" and r.restore(r.text) == "ＡＣＭＥ 與 beta"
+
+
+def test_long_runs_of_one_kind_are_searched_in_reasonable_time():
+    start = time.perf_counter()
+    for text in ("a" * 200_000, "VAT" + " " * 200_000, "1" * 200_000, "+1 " * 60_000):
+        Redactor().redact(text)
+    assert time.perf_counter() - start < 10             # quadratic patterns took minutes

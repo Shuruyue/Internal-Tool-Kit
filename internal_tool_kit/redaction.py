@@ -5,11 +5,13 @@ Detected automatically:
 
 ========  =====================================================================================================
 EMAIL     e-mail addresses
-PHONE     Taiwanese mobile and landline numbers, and international numbers written with ``+``
-TWID      Taiwanese national ID and resident certificate numbers, only when the check digit is right
+PHONE     Taiwanese mobile and landline numbers, and international numbers of 8 or more digits written with ``+``
+TWID      Taiwanese national ID and resident certificate numbers (also the form with two letters, valid until the
+          end of 2030), only when the check digit is right
 TAXID     Taiwanese unified business numbers (統一編號), only after a label such as 統編, 統一編號, VAT or Tax ID
           and with a valid check digit (any 8 digits pass the check one time in five, so a bare number is not one)
-CARD      payment card numbers of 13 to 19 digits that pass the Luhn check
+CARD      payment card numbers of 13 to 19 digits that pass the Luhn check, also with other numbers beside them
+          (an expiry date, a security code)
 ========  =====================================================================================================
 
 **Names cannot be found reliably by pattern**, in Chinese or in English. Pass every name the application knows
@@ -19,7 +21,9 @@ or "Berlin"); Chinese has no spaces between words, so a Chinese term is found in
 neither detected nor listed is sent as it is: show the user the redacted text before sending when that matters.
 
 The same value always becomes the same placeholder (``[EMAIL_1]``), so the model can still tell two people
-apart; placeholders already present in the text are never reused.
+apart; placeholders already present in the text are never reused. Patterns and terms also match full-width letters,
+digits and signs (０９１２－３４５－６７８), as Chinese and Japanese keyboards type them. Where two finds overlap, one
+placeholder covers both, so that no part of either is sent.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ register("redaction.none", "Nothing was replaced before sending.", "送出前沒
 
 _NOT_ALNUM_BEFORE, _NOT_ALNUM_AFTER = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
 _PLACEHOLDER = re.compile(r"\[([A-Z]+)_(\d+)\]")
+_HALF_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}     # one character for one: positions stay
 
 _ID_LETTERS = {"A": 10, "B": 11, "C": 12, "D": 13, "E": 14, "F": 15, "G": 16, "H": 17, "I": 34, "J": 18, "K": 19,
                "L": 20, "M": 21, "N": 22, "O": 35, "P": 23, "Q": 24, "R": 25, "S": 26, "T": 27, "U": 28, "V": 29,
@@ -43,12 +48,14 @@ _ID_LETTERS = {"A": 10, "B": 11, "C": 12, "D": 13, "E": 14, "F": 15, "G": 16, "H
 
 
 def valid_tw_id(text: str) -> bool:
-    """Check digit of a Taiwanese national ID (second character 1 or 2) or resident certificate (8 or 9)."""
-    if not re.fullmatch(r"[A-Z][1289]\d{8}", text):
+    """Check digit of a Taiwanese national ID (second character 1 or 2) or resident certificate (8 or 9; A to D in
+    the older form, which counts as the last digit of the letter's code)."""
+    if not re.fullmatch(r"[A-Z][1289A-D]\d{8}", text):
         return False
     code = _ID_LETTERS[text[0]]
+    digits = [_ID_LETTERS[text[1]] % 10 if text[1].isalpha() else int(text[1]), *map(int, text[2:])]
     total = code // 10 + (code % 10) * 9
-    total += sum(int(d) * w for d, w in zip(text[1:9], (8, 7, 6, 5, 4, 3, 2, 1), strict=True)) + int(text[9])
+    total += sum(d * w for d, w in zip(digits, (8, 7, 6, 5, 4, 3, 2, 1, 1), strict=True))
     return total % 10 == 0
 
 
@@ -80,18 +87,39 @@ class _Pattern:
     check: object = None          # callable(normalized text) -> bool
 
 
+def _digits(text: str) -> str:
+    return re.sub(r"\D", "", text)
+
+
+def _card(text: str) -> bool:
+    return valid_luhn(_digits(text))
+
+
+# as printed on a card, for when other numbers stand beside it; the first digits of card numbers in use (3 to 6 and
+# 22 to 27) keep rows of years and other 4-digit numbers out
+_PRINTED_CARDS = (r"\d{13,19}", r"\d{4}(?:[ -]\d{4}){3}", r"\d{4}(?:[ -]\d{4}){3}[ -]\d{3}",
+                  r"\d{4}[ -]\d{6}[ -]\d{4,5}")
+_LANDLINE = (r"(?:\(0\d{1,2}\)\s?|0\d{1,2}[-.\s])\d{3,4}[-.\s]?\d{4}"              # (02) 2345-6789, 049-234-5678
+             r"|(?:\(0(?:37|82|89)\)\s?|0(?:37|82|89)[-.\s])"                      # Miaoli, Kinmen, Taitung:
+             r"(?:\d{3}[-.\s]?\d{3}|\d{2}[-.\s]?\d{4})"                             # 6 digits after the area code
+             r"|(?:\(08[23]6\)\s?|08[23]6[-.\s])\d{5}")                            # Wuqiu, Matsu: 5 digits
+
 PATTERNS = [
-    _Pattern("EMAIL", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")),
-    _Pattern("TWID", re.compile(_NOT_ALNUM_BEFORE + r"[A-Z][1289]\d{8}" + _NOT_ALNUM_AFTER), check=valid_tw_id),
-    _Pattern("TAXID", re.compile(r"(?:統一編號|統編|VAT(?:\s*(?:No\.?|number))?|Tax\s*ID)\s*[:：#]?\s*(\d{8})(?!\d)",
-                                 re.IGNORECASE), group=1, check=valid_tax_id),
-    _Pattern("CARD", re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)"),
-             check=lambda s: 13 <= len(re.sub(r"\D", "", s)) <= 19 and valid_luhn(re.sub(r"\D", "", s))),
+    # at most 64 characters before the @ (RFC 5321), so that a long run of letters is not searched over and over
+    _Pattern("EMAIL", re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")),
+    _Pattern("TWID", re.compile(_NOT_ALNUM_BEFORE + r"[A-Z][1289A-D]\d{8}" + _NOT_ALNUM_AFTER, re.IGNORECASE),
+             check=lambda s: valid_tw_id(s.upper())),
+    _Pattern("TAXID", re.compile(r"(?:統一編號|統編|(?<![A-Z])(?:VAT|Tax\s?ID|UBN|GUI\s?(?:No|number))(?![A-Z]))"
+                                 r"\D{0,12}(\d{8})(?!\d)", re.IGNORECASE), group=1, check=valid_tax_id),
+    _Pattern("CARD", re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)"), check=_card),              # in any grouping
+    # a lookahead tries every starting group: "1234 4111 1111 1111 1111" holds a card number from its second group
+    *(_Pattern("CARD", re.compile(rf"(?<!\d)(?=((?=[3-6]|2[2-7]){shape})(?!\d))"), group=1, check=_card)
+      for shape in _PRINTED_CARDS),
     _Pattern("PHONE", re.compile(
-        r"(?<![\d+])(?:\+886[-\s]?9\d{2}[-\s]?\d{3}[-\s]?\d{3}"       # +886 mobile
-        r"|09\d{2}[-\s]?\d{3}[-\s]?\d{3}"                              # mobile
-        r"|\(0\d{1,2}\)\s?\d{3,4}[-\s]?\d{4}|0\d{1,2}[-\s]\d{3,4}[-\s]?\d{4}"  # landline: (02) 2345-6789, 02-2345-6789
-        r"|\+\d{1,3}(?:[-\s]?\d{1,4}){2,5})(?!\d)")),                  # international with +
+        r"(?<![\d+])(?:(?:0|\(?\+?886\)?[-.\s]?(?:\(0\))?)9\d{2}[-.\s]?\d{3}[-.\s]?\d{3}"     # mobile
+        rf"|{_LANDLINE}|(?<!\.)0[2-8]\d{{7,8}})(?!\d)")),                                  # 0223456789
+    _Pattern("PHONE", re.compile(r"\+\d{1,3}(?:[-\s]?\(?\d{1,4}\)?){2,5}(?!\d)"),            # international
+             check=lambda s: len(_digits(s)) >= 8),
 ]
 
 
@@ -99,7 +127,7 @@ def _term_regex(value: str) -> re.Pattern:
     """``value`` ignoring case; a Latin letter or digit at either end must not continue into the text around it."""
     before = _NOT_ALNUM_BEFORE if value[0].isascii() and value[0].isalnum() else ""
     after = _NOT_ALNUM_AFTER if value[-1].isascii() and value[-1].isalnum() else ""
-    return re.compile(before + re.escape(value) + after, re.IGNORECASE)
+    return re.compile(before + re.escape(value) + after, re.IGNORECASE)      # value: already in half width
 
 
 @dataclass
@@ -130,26 +158,27 @@ class Redactor:
         for kind, values in (terms or {}).items():
             if not re.fullmatch(r"[A-Z]+", kind):
                 raise ValueError(f"term kind {kind!r} must be upper-case letters")
-            terms_found += [(kind, v.strip()) for v in values if v and v.strip()]
+            terms_found += [(kind, v.strip().translate(_HALF_WIDTH)) for v in values if v and v.strip()]
         terms_found.sort(key=lambda kv: -len(kv[1]))
         self.terms: list[tuple[str, re.Pattern]] = [(kind, _term_regex(v)) for kind, v in terms_found]
 
     def _spans(self, text: str) -> list[tuple[int, int, str]]:
-        found = []
-        for kind, regex in self.terms:       # matched on the text itself: lower() may change its length
+        found, text = [], text.translate(_HALF_WIDTH)
+        for kind, regex in self.terms:       # not matched on lower(): that may change the length of the text
             found += [(m.start(), m.end(), kind) for m in regex.finditer(text)]
         for p in self.patterns:
             for m in p.regex.finditer(text):
                 s, e = m.span(p.group)
                 if p.check is None or p.check(text[s:e]):
                     found.append((s, e, p.kind))
-        # keep non-overlapping spans: earlier first, then longer, then listed terms over patterns (stable order)
+        # earlier first, then longer, then listed terms over patterns (stable order); overlapping spans become one
         found.sort(key=lambda t: (t[0], -(t[1] - t[0])))
-        chosen, end = [], -1
+        chosen: list[tuple[int, int, str]] = []
         for s, e, kind in found:
-            if s >= end:
+            if not chosen or s >= chosen[-1][1]:
                 chosen.append((s, e, kind))
-                end = e
+            elif e > chosen[-1][1]:
+                chosen[-1] = (chosen[-1][0], e, chosen[-1][2])
         return chosen
 
     def redact(self, text: str) -> Redacted:
