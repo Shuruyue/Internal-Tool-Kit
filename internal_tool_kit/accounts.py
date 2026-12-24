@@ -8,7 +8,7 @@ before it. Usernames are compared after trimming and lower-casing, must be uniqu
 
 Deactivate accounts, do not delete their rows: a new account gets the largest id plus one, so after the last row is
 deleted its id is given again and the audit log then means two people by it. Tokens of the deleted account stay
-void all the same, because ``session_version`` starts at the time the account was made, not at 1.
+void all the same, because ``session_version`` starts at a random number, not at 1.
 
 :func:`reset_password` is the break-glass path for an account nobody in the application may reset (for example
 the highest role, see :mod:`internal_tool_kit.roles`): whoever holds the storage credentials calls it, it records
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import time
+import secrets
 from dataclasses import dataclass
 
 from internal_tool_kit import passwords
@@ -36,6 +36,7 @@ register("accounts.username_invalid", "A username needs 3 to 64 characters: lett
 register("accounts.not_found", "There is no account '{username}'.", "找不到帳號「{username}」。")
 
 MAX_USERNAME = 64
+_FIRST_SESSION_VERSIONS = 10 ** 12      # 12 digits: a spreadsheet that turns the cell into a number keeps them all
 _TRUE = {"1", "true", "yes", "y"}
 _INTEGER = re.compile(r"-?[0-9]+")
 _PROTECTED = {"account_id": "an account keeps its id", "username": "use rename()"}
@@ -121,7 +122,8 @@ class AccountStore:
                 raise KitError("accounts.username_taken", username=name)
             new_id = self.storage.insert(self.table, {
                 "username": name, "display_name": display_name, "role": role, "active": "1",
-                "password_hash": password_hash, "password_version": "1", "session_version": str(int(time.time())),
+                "password_hash": password_hash, "password_version": "1",
+                "session_version": str(1 + secrets.randbelow(_FIRST_SESSION_VERSIONS)),
                 "must_change_password": "1" if must_change_password else "0",
                 "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, "account_id")
         return self.get(new_id, fresh=True)

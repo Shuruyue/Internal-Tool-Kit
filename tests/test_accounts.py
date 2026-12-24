@@ -1,4 +1,3 @@
-import time
 
 import pytest
 
@@ -21,10 +20,9 @@ def log(store):
 
 
 def test_a_new_account_is_active_must_change_its_password_and_has_its_first_versions(store):
-    before = int(time.time())
     a = store.create(" Anna.Lee ", "Anna Lee", "member", passwords.hash_password("river7stone"))
     assert (a.account_id, a.username, a.active, a.must_change_password) == ("1", "anna.lee", True, True)
-    assert a.password_version == 1 and before <= a.session_version <= time.time()     # see test_sessions for why
+    assert a.password_version == 1 and 1 <= a.session_version <= 10 ** 12     # random: see test_sessions for why
     assert store.get(1) == a == store.find_by_username("ANNA.LEE")
 
 

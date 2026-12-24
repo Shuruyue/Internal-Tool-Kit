@@ -243,6 +243,18 @@ def test_names_without_a_usable_hash_are_checked_against_a_dummy_in_the_same_for
     assert [s[:7] for s in checked] == ["$2b$04$"]
 
 
+def test_each_hasher_keeps_its_own_dummy_when_requests_overlap():
+    class Interrupted(OwnHasher):
+        def needs_rehash(self, stored):
+            login._dummy(BcryptHasher(rounds=4))        # another request, between the check and the return
+            return False
+
+    own = login._dummy(Interrupted())
+    assert own.startswith("own$")
+    assert login._dummy(Interrupted()) == own           # not the bcrypt one, which this hasher cannot check
+    assert login._dummy(BcryptHasher(rounds=4)) == login._dummy(BcryptHasher(rounds=4))      # made once each
+
+
 def test_parallel_guesses_cannot_pass_the_limit(store, clock, monkeypatch):
     real_hash, checked = store.find_by_username("anna").password_hash, []
     real = passwords.verify_password

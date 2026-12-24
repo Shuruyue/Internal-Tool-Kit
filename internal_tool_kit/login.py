@@ -47,16 +47,18 @@ register("login.rule", "After {attempts} failed attempts in a row, sign-in is pa
 register("login.change_paused", "Too many wrong current passwords. Try again in {minutes} minutes.",
          "目前密碼輸入錯誤次數過多，請 {minutes} 分鐘後再試。")
 
-_dummy_hash: str | None = None
+_dummy_hashes: tuple[str, ...] = ()        # one for each hasher in use, the newest first
 _PRUNE_FROM = 1024
 
 
 def _dummy(hasher: passwords.Hasher | None = None) -> str:
     """A hash of a random password, made with ``hasher`` so that checking it takes as long as checking a real one."""
-    global _dummy_hash
-    if _dummy_hash is None or passwords.needs_rehash(_dummy_hash, hasher):
-        _dummy_hash = passwords.hash_password(secrets.token_urlsafe(16), hasher)
-    return _dummy_hash
+    global _dummy_hashes
+    dummy = next((h for h in _dummy_hashes if not passwords.needs_rehash(h, hasher)), None)
+    if dummy is None:
+        dummy = passwords.hash_password(secrets.token_urlsafe(16), hasher)
+        _dummy_hashes = (dummy, *_dummy_hashes[:7])
+    return dummy
 
 
 class LoginThrottle:

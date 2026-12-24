@@ -141,10 +141,8 @@ def test_max_age_reuses_a_recent_read_and_then_sees_the_deactivation(store, cloc
     assert verify() is None                            # after max_age the account is read again
 
 
-def test_a_token_of_a_deleted_account_does_not_open_the_account_that_gets_its_id_next(store, clock, monkeypatch):
+def test_a_token_of_a_deleted_account_does_not_open_the_account_that_gets_its_id_next(store, clock):
     token = sessions.issue(store.get(1), SECRET, clock=clock)
     del store.storage._tables["accounts"][1]           # the row is deleted by hand in the sheet
-    later = accounts.time.time() + 60
-    monkeypatch.setattr(accounts.time, "time", lambda: later)
     assert store.create("boss", "Boss", "owner", "").account_id == "1"      # the largest id plus one: 1 again
     assert check(store, token, clock) is None
