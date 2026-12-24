@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import string
 from collections.abc import Container
@@ -44,8 +45,10 @@ register("password.current_wrong", "The current password is incorrect.", "目前
 
 
 class Hasher(Protocol):
+    """``verify`` returns None instead of False for a ``stored`` it cannot check (cut off, impossible parameters)."""
+
     def hash(self, password: str) -> str: ...
-    def verify(self, password: str, stored: str) -> bool: ...
+    def verify(self, password: str, stored: str) -> bool | None: ...
     def identifies(self, stored: str) -> bool: ...
     def needs_rehash(self, stored: str) -> bool: ...
 
@@ -84,14 +87,14 @@ class ScryptHasher:
         _, n, r, p, salt, key = stored.split("$")
         return int(n), int(r), int(p), _unb64(salt), _unb64(key)
 
-    def verify(self, password: str, stored: str) -> bool:
+    def verify(self, password: str, stored: str) -> bool | None:
         try:
             n, r, p, salt, key = self._parse(stored)
             if 128 * r * n > MAX_SCRYPT_MEMORY or p > 16:   # refuse parameters that would exhaust memory
-                return False
+                return None
             return hmac.compare_digest(self._derive(password, salt, n, r, p, len(key)), key)
         except (ValueError, TypeError, OverflowError):
-            return False
+            return None
 
     def identifies(self, stored: str) -> bool:
         return stored.startswith(self.prefix)
@@ -107,6 +110,9 @@ class ScryptHasher:
 class BcryptHasher:
     """bcrypt (``pip install bcrypt``); passwords longer than 72 bytes are refused, not truncated."""
 
+    # checked first, because bcrypt 4.0 crashes on a hash that is cut off or has an impossible cost (4 to 31)
+    _whole = re.compile(r"\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}")
+
     def __init__(self, rounds: int = 12):
         self.rounds = rounds
 
@@ -118,14 +124,16 @@ class BcryptHasher:
             raise KitError("password.too_long", max_bytes=72)
         return bcrypt.hashpw(data, bcrypt.gensalt(self.rounds)).decode()
 
-    def verify(self, password: str, stored: str) -> bool:
+    def verify(self, password: str, stored: str) -> bool | None:
         import bcrypt
 
+        if not self._whole.fullmatch(stored):
+            return None
         try:
             data = password.encode("utf-8")
             return len(data) <= 72 and bcrypt.checkpw(data, stored.encode())
         except ValueError:
-            return False
+            return None
 
     def identifies(self, stored: str) -> bool:
         return stored.startswith(("$2a$", "$2b$", "$2y$"))
@@ -148,13 +156,15 @@ class Argon2Hasher:
     def hash(self, password: str) -> str:
         return self._ph.hash(password)
 
-    def verify(self, password: str, stored: str) -> bool:
-        from argon2.exceptions import Argon2Error, InvalidHashError
+    def verify(self, password: str, stored: str) -> bool | None:
+        from argon2.exceptions import Argon2Error, InvalidHashError, VerifyMismatchError
 
         try:
             return self._ph.verify(stored, password)
-        except (Argon2Error, InvalidHashError, ValueError):
+        except VerifyMismatchError:
             return False
+        except (Argon2Error, InvalidHashError, ValueError):
+            return None
 
     def identifies(self, stored: str) -> bool:
         return stored.startswith("$argon2")
@@ -180,11 +190,6 @@ def _hasher_for(stored: str, hashers) -> Hasher | None:
     return None
 
 
-def is_known_format(stored: str, hashers: tuple = ()) -> bool:
-    """Whether :func:`verify_password` has a hasher for ``stored`` (not for an empty cell or plain text)."""
-    return bool(stored) and _hasher_for(stored, (*hashers, DEFAULT_HASHER)) is not None
-
-
 def hash_password(password: str, hasher: Hasher | None = None) -> str:
     return (hasher or DEFAULT_HASHER).hash(password)
 
@@ -193,10 +198,14 @@ def verify_password(password: str, stored: str, hashers: tuple = ()) -> bool:
     """Whether ``password`` matches ``stored`` in any known format; False (never an exception) for an empty,
     malformed or unrecognized hash, so a bad row cannot be used to log in. A bcrypt or Argon2 hash whose library is
     not installed raises ``ImportError``: a configuration error is reported, not turned into "wrong password"."""
-    if not stored:
-        return False
-    h = _hasher_for(stored, (*hashers, DEFAULT_HASHER))
-    return bool(h and h.verify(password, stored))
+    return bool(check_password(password, stored, hashers))
+
+
+def check_password(password: str, stored: str, hashers: tuple = ()) -> bool | None:
+    """:func:`verify_password`, but None when ``stored`` is no hash that can be checked. That answer comes at once,
+    so a sign-in has to spend the time of a real check itself, or the time tells which accounts exist."""
+    h = _hasher_for(stored, (*hashers, DEFAULT_HASHER)) if stored else None
+    return h.verify(password, stored) if h else None
 
 
 def needs_rehash(stored: str, hasher: Hasher | None = None) -> bool:

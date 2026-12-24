@@ -196,12 +196,13 @@ def authenticate(username: str, password: str, *, find_account: Callable[[str], 
     name, hashers, dummy = normalize_username(username), (hasher,) if hasher else (), _dummy(hasher)
     with throttle._attempt(throttle._limits(name, client)) as admitted:
         if not admitted:
-            passwords.verify_password(password, dummy, hashers)
+            passwords.check_password(password, dummy, hashers)
             raise KitError("login.invalid")
         account = find_account(name)
-        usable = account is not None and passwords.is_known_format(account.password_hash, hashers)
-        ok = passwords.verify_password(password, account.password_hash if usable else dummy, hashers)
-        if not (usable and ok and account.active):
+        ok = passwords.check_password(password, account.password_hash, hashers) if account else None
+        if ok is None:                                  # nothing was checked: take as long as if it had been
+            passwords.check_password(password, dummy, hashers)
+        if not (ok and account.active):
             throttle.failure(name, client)
             raise KitError("login.invalid")
         throttle.success(name)

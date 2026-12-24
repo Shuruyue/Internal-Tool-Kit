@@ -105,10 +105,14 @@ def test_a_password_that_is_not_valid_text_does_not_match_instead_of_crashing(ha
     assert not passwords.verify_password("\ud800abc1234", hasher.hash("pw12345678"))     # a lone surrogate
 
 
-def test_known_formats():
-    for stored in (FAST.hash("a"), "$2b$12$x", "$argon2id$x"):
-        assert passwords.is_known_format(stored)
-    assert not passwords.is_known_format("") and not passwords.is_known_format("river7stone")
+@pytest.mark.parametrize("hasher", [FAST, BcryptHasher(rounds=4), Argon2Hasher()])
+def test_a_wrong_password_is_told_from_a_hash_that_cannot_be_checked(hasher):
+    stored = hasher.hash("pw12345678")
+    assert passwords.check_password("pw12345678", stored) is True
+    assert passwords.check_password("pw12345679", stored) is False
+    assert passwords.check_password("pw12345678", stored[:16]) is None           # cut off
+    assert passwords.verify_password("pw12345678", stored[:16]) is False
+    assert passwords.check_password("pw12345678", "") is None
 
 
 def test_common_passwords_are_refused_when_a_list_is_given():

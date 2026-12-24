@@ -56,8 +56,8 @@ def test_every_failure_gives_the_same_answer(store, clock):
 
 def test_unknown_usernames_are_hashed_too(store, clock, monkeypatch):
     calls = []
-    real = passwords.verify_password
-    monkeypatch.setattr(passwords, "verify_password", lambda *a, **k: calls.append(1) or real(*a, **k))
+    real = passwords.check_password
+    monkeypatch.setattr(passwords, "check_password", lambda *a, **k: calls.append(1) or real(*a, **k))
     with pytest.raises(KitError):
         attempt(store, LoginThrottle(clock=clock), "nobody", "x")
     assert calls == [1]
@@ -229,14 +229,23 @@ def test_a_hash_in_the_callers_own_format_still_signs_in_after_the_upgrade(store
     assert login.new_password_hash(anna, "river7stone", "ocean4wind", hasher=OwnHasher()).startswith("own$")
 
 
-@pytest.mark.parametrize("stored", [None, "", "typed by hand"])
+@pytest.mark.parametrize("stored", [None, "", "typed by hand", "scrypt$1024$8$1$AAAA", "scrypt$1024$8$1$AAAA$",
+                                    f"scrypt${2 ** 70}$8$1$AAAA$AAAA", "$2b$04$cut-off", "$2b$99$" + "." * 53,
+                                    "$argon2id$v=19$m=65536"])
 def test_names_without_a_usable_hash_are_checked_against_a_dummy_in_the_same_format(store, clock, monkeypatch, stored):
     # otherwise an unknown name, or an account whose cell is empty, answers in another time than a real one
     if stored is not None:
         store.update(store.find_by_username("anna").account_id, password_hash=stored)
-    checked = []
-    real = passwords.verify_password
-    monkeypatch.setattr(passwords, "verify_password", lambda p, s, *a: checked.append(s) or real(p, s, *a))
+    checked = []                                        # the hashes that took the time of a check
+    real = passwords.check_password
+
+    def check(password, stored, *args):
+        result = real(password, stored, *args)
+        if result is not None:
+            checked.append(stored)
+        return result
+
+    monkeypatch.setattr(passwords, "check_password", check)
     with pytest.raises(KitError):
         authenticate("nobody" if stored is None else "anna", "x", find_account=store.find_by_username,
                      throttle=LoginThrottle(clock=clock), hasher=BcryptHasher(rounds=4))
@@ -252,12 +261,13 @@ def test_each_hasher_keeps_its_own_dummy_when_requests_overlap():
     own = login._dummy(Interrupted())
     assert own.startswith("own$")
     assert login._dummy(Interrupted()) == own           # not the bcrypt one, which this hasher cannot check
-    assert login._dummy(BcryptHasher(rounds=4)) == login._dummy(BcryptHasher(rounds=4))      # made once each
+    other = login._dummy(BcryptHasher(rounds=4))
+    assert other.startswith("$2b$04$") and login._dummy(BcryptHasher(rounds=4)) == other     # made once each
 
 
 def test_parallel_guesses_cannot_pass_the_limit(store, clock, monkeypatch):
     real_hash, checked = store.find_by_username("anna").password_hash, []
-    real = passwords.verify_password
+    real = passwords.check_password
 
     def slow(password, stored, *args):
         if stored == real_hash:
@@ -265,7 +275,7 @@ def test_parallel_guesses_cannot_pass_the_limit(store, clock, monkeypatch):
             time.sleep(0.02)                            # every thread starts before the first check ends
         return real(password, stored, *args)
 
-    monkeypatch.setattr(passwords, "verify_password", slow)
+    monkeypatch.setattr(passwords, "check_password", slow)
     t = LoginThrottle(attempts=3, clock=clock)
 
     def guess(i):
