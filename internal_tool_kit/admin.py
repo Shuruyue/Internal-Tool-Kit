@@ -85,7 +85,7 @@ class AccountAdmin:
                                target.account_id):
             account = self.store.update(target.account_id, active=active)
             if active and self.throttle is not None:
-                self.throttle.unlock(account.username)
+                self.throttle.unlock(account.username, account.account_id)
         return account
 
     def reset_password(self, actor: Account, target_id) -> tuple[Account, str]:
@@ -96,5 +96,5 @@ class AccountAdmin:
             account = self.store.set_password(target.account_id, passwords.hash_password(temp, self.hasher),
                                               must_change_password=True)
             if self.throttle is not None:
-                self.throttle.unlock(account.username)
+                self.throttle.unlock(account.username, account.account_id)
         return account, temp

@@ -1,3 +1,6 @@
+import copy
+import pickle
+
 import pytest
 
 from internal_tool_kit import i18n
@@ -77,3 +80,11 @@ def test_every_registered_message_has_both_languages_with_the_same_fields():
         assert set(langs) == set(i18n.LANGUAGES), key
         fields = {lang: {f for _, f, _, _ in string.Formatter().parse(t) if f} for lang, t in langs.items()}
         assert fields["en"] == fields["zh-TW"], key
+
+
+def test_errors_survive_copying_and_pickling():
+    if "test.names" not in i18n.MESSAGES:
+        i18n.register("test.names", "{key} in {language}", "{key}（{language}）")
+    err = KitError("test.names", key="k", language="fr")
+    for twin in (copy.copy(err), pickle.loads(pickle.dumps(err))):  # noqa: S301  (our own bytes)
+        assert (twin.key, str(twin), twin.text("zh-TW")) == ("test.names", "k in fr", "k（fr）")

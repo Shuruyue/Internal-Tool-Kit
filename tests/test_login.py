@@ -1,3 +1,7 @@
+import hashlib
+import threading
+import time
+
 import pytest
 
 from internal_tool_kit import accounts, login, passwords
@@ -196,3 +200,110 @@ def test_wrong_current_passwords_pause_password_changes(store, clock):
     clock.now += 15 * 60
     assert login.new_password_hash(anna, "river7stone", "new9password", throttle=t)
     assert t.store == {}
+
+
+class OwnHasher:
+    """A hasher the kit does not know, as the Hasher protocol allows."""
+
+    def hash(self, password):
+        return "own$" + hashlib.sha256(password.encode()).hexdigest()
+
+    def verify(self, password, stored):
+        return self.hash(password) == stored
+
+    def identifies(self, stored):
+        return stored.startswith("own$")
+
+    def needs_rehash(self, stored):
+        return False
+
+
+def test_a_hash_in_the_callers_own_format_still_signs_in_after_the_upgrade(store, clock):
+    def sign_in():
+        return authenticate("anna", "river7stone", find_account=store.find_by_username,
+                            throttle=LoginThrottle(clock=clock), hasher=OwnHasher())
+    first = sign_in()
+    assert first.new_hash.startswith("own$")
+    anna = store.update(first.account.account_id, password_hash=first.new_hash)
+    assert sign_in().new_hash is None
+    assert login.new_password_hash(anna, "river7stone", "ocean4wind", hasher=OwnHasher()).startswith("own$")
+
+
+@pytest.mark.parametrize("stored", [None, "", "typed by hand"])
+def test_names_without_a_usable_hash_are_checked_against_a_dummy_in_the_same_format(store, clock, monkeypatch, stored):
+    # otherwise an unknown name, or an account whose cell is empty, answers in another time than a real one
+    if stored is not None:
+        store.update(store.find_by_username("anna").account_id, password_hash=stored)
+    checked = []
+    real = passwords.verify_password
+    monkeypatch.setattr(passwords, "verify_password", lambda p, s, *a: checked.append(s) or real(p, s, *a))
+    with pytest.raises(KitError):
+        authenticate("nobody" if stored is None else "anna", "x", find_account=store.find_by_username,
+                     throttle=LoginThrottle(clock=clock), hasher=BcryptHasher(rounds=4))
+    assert [s[:7] for s in checked] == ["$2b$04$"]
+
+
+def test_parallel_guesses_cannot_pass_the_limit(store, clock, monkeypatch):
+    real_hash, checked = store.find_by_username("anna").password_hash, []
+    real = passwords.verify_password
+
+    def slow(password, stored, *args):
+        if stored == real_hash:
+            checked.append(password)
+            time.sleep(0.02)                            # every thread starts before the first check ends
+        return real(password, stored, *args)
+
+    monkeypatch.setattr(passwords, "verify_password", slow)
+    t = LoginThrottle(attempts=3, clock=clock)
+
+    def guess(i):
+        with pytest.raises(KitError):
+            attempt(store, t, "anna", f"guess{i}")
+
+    threads = [threading.Thread(target=guess, args=(i,)) for i in range(12)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=10)
+    assert len(checked) == 3 and t.is_paused("anna") and t._checking == {}
+
+
+def test_parallel_correct_logins_all_succeed(store, clock):
+    t, results = LoginThrottle(attempts=1, client_attempts=1, clock=clock), []
+
+    def sign_in():
+        results.append(authenticate("anna", "river7stone", find_account=store.find_by_username, throttle=t,
+                                    client="office").account.username)
+
+    threads = [threading.Thread(target=sign_in) for _ in range(6)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=10)
+    assert results == ["anna"] * 6 and t.store == {}
+
+
+def test_a_lookup_that_fails_frees_its_turn(store, clock):
+    t = LoginThrottle(attempts=1, clock=clock)
+
+    def broken(name):
+        raise RuntimeError("no connection")
+
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            authenticate("anna", "river7stone", find_account=broken, throttle=t)
+    assert t._checking == {} and attempt(store, t, "anna", "river7stone")
+
+
+def test_an_overlong_username_does_not_fill_the_memory(clock):
+    t = LoginThrottle(attempts=1, clock=clock)
+    t.failure("x" * 1_000_000)
+    assert max(map(len, t.store)) < 100 and t.is_paused("x" * 1_000_000)
+
+
+def test_the_dummys_password_opens_nothing(store, clock, monkeypatch):
+    monkeypatch.setattr(login.secrets, "token_urlsafe", lambda n: "dummy")
+    store.update(store.find_by_username("anna").account_id, password_hash="")
+    for name in ("anna", "nobody"):
+        with pytest.raises(KitError):
+            attempt(store, LoginThrottle(clock=clock), name, "dummy")
