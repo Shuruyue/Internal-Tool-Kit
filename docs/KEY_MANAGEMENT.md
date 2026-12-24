@@ -14,8 +14,9 @@ An internal tool on Google Sheets has three secrets and one setting that matter 
 1. **Never in the repository**, not even a private one: not in a file, a zip, a notebook output, a screenshot or the history. A private repository is shared with every collaborator, every clone and every tool given access to it.
 2. **Never through chat or e-mail.** Give access to the secret store instead, or hand a key over in person.
 3. **A key that leaked is rotated, not deleted.** Create a new key, deploy it, then delete the old one in Google Cloud. Deleting the file from the latest commit leaves the key in the history and in every clone.
-4. **Rotate on a schedule** (Google suggests at most 90 days for service-account keys) and whenever someone with access leaves.
+4. **Rotate on a schedule** (Google recommends [at least every 90 days](https://docs.cloud.google.com/iam/docs/key-rotation) for service-account keys) and whenever someone with access leaves.
 5. **One service account per environment.** The test copy and production have different accounts, so that a test can never write to production.
+6. **Ask for no more than the tool needs.** `SheetsStorage.from_service_account` requests access to spreadsheets only; gspread's own default also covers every Drive file shared with the service account.
 
 ## The sharing list is the permission boundary
 
@@ -23,7 +24,7 @@ The application's roles apply only to people who go through the application. Any
 
 - Share the production spreadsheet with **the service account (editor) and one owner** only. Everyone else uses the application.
 - Turn **"anyone with the link"** off.
-- **Protect the audit log and the accounts table** (Data → Protect sheets and ranges) so that only the service account can edit them, even if more people are given access later.
+- **Protect the audit log and the accounts table** (Data → Protect sheets and ranges) for the service account, so that people given access later cannot change them by mistake. This is no substitute for a short sharing list: the owner can always edit a protected range, every viewer can still read and copy it, and Google says that protection [should not be used as a security measure](https://support.google.com/docs/answer/1218656).
 - Give people who need to read raw data a **regular read-only export without the password column**, not access to production.
 - **Review the sharing list and the version history** once a month.
 
