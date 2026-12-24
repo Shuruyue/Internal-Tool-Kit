@@ -53,3 +53,11 @@ def test_fill_table_is_reproducible_from_its_seed():
     assert first == second and len(first) == 20
     assert [r["item_id"] for r in first] == [str(i) for i in range(1, 21)]
     assert all("2026-01-01" <= r["due"] <= "2026-12-31" for r in first)
+
+
+def test_fill_table_writes_all_rows_in_one_request():
+    book = FakeSpreadsheet({"items": ["item_id", "x"]})
+    storage = SheetsStorage(book, production=False)
+    rows = fakedata.fill_table(storage, "items", 50, {"x": lambda rng, i: i}, id_column="item_id")
+    assert book.requests["write"] == 1 and rows == storage.read("items") and len(rows) == 50
+    assert fakedata.fill_table(storage, "items", 0, {"x": lambda rng, i: i}) == []

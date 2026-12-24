@@ -46,21 +46,25 @@ class FakeWorksheet:
         if value_input_option != "RAW":
             raise AssertionError(f"write with value_input_option={value_input_option!r}; only RAW is safe")
 
-    def append_row(self, values, value_input_option=None, insert_data_option=None, table_range=None):
+    def append_rows(self, values, value_input_option=None, insert_data_option=None, table_range=None):
         self._check(value_input_option)
         self._request("write")
-        self.writes.append("append")
+        self.writes.append(f"append {len(values)}")
         last = max((i for i, r in enumerate(self.rows) if any(r)), default=-1)
-        self.rows.insert(last + 1, [str(v) for v in values])
+        self.rows[last + 1:last + 1] = [[str(v) for v in r] for r in values]
 
-    def update(self, values, range_name=None, value_input_option=None):
+    def batch_update(self, data, value_input_option=None):
         self._check(value_input_option)
         self._request("write")
-        self.writes.append(f"update {range_name}")
-        number = int(re.fullmatch(r"A(\d+)", range_name).group(1))
-        while len(self.rows) < number:
-            self.rows.append([])
-        self.rows[number - 1] = [str(v) for v in values[0]]
+        self.writes.append("update " + " ".join(d["range"] for d in data))
+        for d in data:
+            letters, number = re.fullmatch(r"([A-Z]+)(\d+)", d["range"]).groups()
+            column = 0
+            for c in letters:
+                column = column * 26 + ord(c) - ord("A") + 1
+            row = self.rows[int(number) - 1]
+            row += [""] * (column - len(row))
+            [[row[column - 1]]] = d["values"]
 
 
 class FakeSpreadsheet:
