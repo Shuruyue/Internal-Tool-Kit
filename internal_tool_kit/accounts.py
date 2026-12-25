@@ -6,6 +6,10 @@ devices" (:meth:`AccountStore.end_sessions`). Session tokens carry both, so eith
 before it. Usernames are compared after trimming and lower-casing, must be unique, and change only through
 :meth:`AccountStore.rename`.
 
+Deactivate accounts, do not delete their rows: a new account gets the largest id plus one, so after the last row is
+deleted its id is given again and the audit log then means two people by it. Tokens of the deleted account stay
+void all the same, because ``session_version`` starts at a random number, not at 1.
+
 :func:`reset_password` is the break-glass path for an account nobody in the application may reset (for example
 the highest role, see :mod:`internal_tool_kit.roles`): whoever holds the storage credentials calls it, it records
 the reset in the audit log before making it, hands back a temporary password for a safe channel, and the person
@@ -16,6 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import secrets
 from dataclasses import dataclass
 
 from internal_tool_kit import passwords
@@ -30,6 +35,8 @@ register("accounts.username_invalid", "A username needs 3 to 64 characters: lett
          "帳號名稱須為 3 到 64 個字元，只能使用英文字母、數字、「.」「_」「-」。")
 register("accounts.not_found", "There is no account '{username}'.", "找不到帳號「{username}」。")
 
+MAX_USERNAME = 64
+_FIRST_SESSION_VERSIONS = 10 ** 9       # fits a 32-bit column, for the day the table moves to a database
 _TRUE = {"1", "true", "yes", "y"}
 _INTEGER = re.compile(r"-?[0-9]+")
 _PROTECTED = {"account_id": "an account keeps its id", "username": "use rename()"}
@@ -42,7 +49,7 @@ def normalize_username(username: str) -> str:
 def check_username(username: str) -> str:
     """The normalized username, or ``KitError("accounts.username_invalid")``."""
     name = normalize_username(username)
-    if not (3 <= len(name) <= 64 and all(c.isascii() and (c.isalnum() or c in "._-") for c in name)):
+    if not (3 <= len(name) <= MAX_USERNAME and all(c.isascii() and (c.isalnum() or c in "._-") for c in name)):
         raise KitError("accounts.username_invalid")
     return name
 
@@ -52,8 +59,8 @@ def _flag(text: str) -> bool:
 
 
 def _version(text: str) -> int:
-    """A version counter; a cell that is not an integer reads as 0, which matches no token (the session ends)
-    without making the whole table unreadable."""
+    """A version counter; a cell that is not an integer reads as 0, which matches no token issued before (the
+    session ends) without making the whole table unreadable."""
     text = str(text).strip()
     return int(text) if _INTEGER.fullmatch(text) else 0
 
@@ -90,9 +97,15 @@ class AccountStore:
         return [Account.from_row(r) for r in self._rows(fresh, max_age)]
 
     def get(self, account_id, *, fresh: bool = False, max_age: float | None = None) -> Account | None:
-        """The account with this id (one read of the table, or none within ``max_age`` seconds of the last)."""
+        """The account with this id (one read of the table, or none within ``max_age`` seconds of the last). Two rows
+        with one id (a row copied by hand) raise ``storage.duplicate_key``: a session names its account by id, so
+        taking the first row would sign one person in as the other."""
         account_id = str(account_id)
-        return next((Account.from_row(r) for r in self._rows(fresh, max_age) if r["account_id"] == account_id), None)
+        rows = [r for r in self._rows(fresh, max_age) if r["account_id"] == account_id]
+        if len(rows) > 1:
+            raise KitError("storage.duplicate_key", table=self.table, column="account_id", key=account_id,
+                           count=len(rows))
+        return Account.from_row(rows[0]) if rows else None
 
     def find_by_username(self, username: str, *, fresh: bool = False,
                          max_age: float | None = None) -> Account | None:
@@ -109,7 +122,8 @@ class AccountStore:
                 raise KitError("accounts.username_taken", username=name)
             new_id = self.storage.insert(self.table, {
                 "username": name, "display_name": display_name, "role": role, "active": "1",
-                "password_hash": password_hash, "password_version": "1", "session_version": "1",
+                "password_hash": password_hash, "password_version": "1",
+                "session_version": str(1 + secrets.randbelow(_FIRST_SESSION_VERSIONS)),
                 "must_change_password": "1" if must_change_password else "0",
                 "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}, "account_id")
         return self.get(new_id, fresh=True)
@@ -184,5 +198,5 @@ def reset_password(store: AccountStore, username: str, *, audit, reason: str, en
         with audit.change(None, "account.password_reset", store.table, account.account_id, detail):
             account = change()
     if throttle is not None:
-        throttle.unlock(account.username)
+        throttle.unlock(account.username, account.account_id)
     return account, temp

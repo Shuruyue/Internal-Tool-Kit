@@ -10,7 +10,7 @@ def fast_hashing(monkeypatch):
     """Tests hash with small scrypt parameters (the default takes a few hundred milliseconds per hash);
     test_passwords checks the default parameters separately."""
     monkeypatch.setattr(passwords, "DEFAULT_HASHER", FAST)
-    monkeypatch.setattr(login, "_dummy_hash", None)
+    monkeypatch.setattr(login, "_dummy_hashes", ())
     i18n.set_default_language("en")
     yield
     i18n.set_default_language("en")

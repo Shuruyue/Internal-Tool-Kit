@@ -1,6 +1,7 @@
+
 import pytest
 
-from internal_tool_kit import accounts, audit, passwords
+from internal_tool_kit import accounts, audit, login, passwords
 from internal_tool_kit.accounts import AccountStore, reset_password
 from internal_tool_kit.audit import AuditLog
 from internal_tool_kit.i18n import KitError
@@ -18,10 +19,10 @@ def log(store):
     return AuditLog(store.storage)
 
 
-def test_a_new_account_is_active_must_change_its_password_and_has_version_1(store):
+def test_a_new_account_is_active_must_change_its_password_and_has_its_first_versions(store):
     a = store.create(" Anna.Lee ", "Anna Lee", "member", passwords.hash_password("river7stone"))
     assert (a.account_id, a.username, a.active, a.must_change_password) == ("1", "anna.lee", True, True)
-    assert (a.password_version, a.session_version) == (1, 1)
+    assert a.password_version == 1 and 1 <= a.session_version <= 10 ** 9     # random: see test_sessions for why
     assert store.get(1) == a == store.find_by_username("ANNA.LEE")
 
 
@@ -50,13 +51,13 @@ def test_a_table_without_the_required_columns_is_reported():
 def test_setting_a_password_increases_the_version(store):
     a = store.create("anna", "Anna", "member", passwords.hash_password("river7stone"))
     b = store.set_password(a.account_id, passwords.hash_password("ocean4wind"), must_change_password=False)
-    assert (b.password_version, b.must_change_password, b.session_version) == (2, False, 1)
+    assert (b.password_version, b.must_change_password, b.session_version) == (2, False, a.session_version)
 
 
 def test_end_sessions_increases_only_the_session_version(store):
     a = store.create("anna", "Anna", "member", "")
     b = store.end_sessions(a.account_id)
-    assert (b.session_version, b.password_version) == (2, 1)
+    assert (b.session_version, b.password_version) == (a.session_version + 1, 1)
 
 
 def test_a_malformed_version_cell_ends_sessions_but_keeps_the_table_readable(store):
@@ -127,3 +128,23 @@ def test_break_glass_reset_is_refused_without_a_log_or_a_reason():
         reset_password(store, "head", audit=AuditLog(storage), reason=" ")
     account, _ = reset_password(store, "head", audit=None, reason="")  # explicitly without a log
     assert account.password_version == 2
+
+
+def test_two_rows_with_one_id_are_refused_not_taken_for_the_first(store):
+    # a row copied by hand, with a new name but the old id: "ben" must not get the session of "head"
+    store.create("head", "Head", "owner", passwords.hash_password("river7stone"))
+    [row] = store.storage.read("accounts")
+    store.storage.append("accounts", {**row, "username": "ben", "role": "member"})
+    with pytest.raises(KitError) as exc:
+        store.get(1)
+    assert exc.value.key == "storage.duplicate_key"
+    assert store.get(2) is None
+
+
+def test_break_glass_reset_also_lifts_the_pause_on_password_changes(store, log):
+    a = store.create("anna", "Anna", "member", passwords.hash_password("river7stone"))
+    throttle = LoginThrottle(attempts=1)
+    with pytest.raises(KitError):
+        login.new_password_hash(a, "wrong1pass", "ocean4wind", throttle=throttle)
+    a, temp = reset_password(store, "anna", audit=log, reason="test", throttle=throttle)
+    assert login.new_password_hash(a, temp, "ocean4wind", throttle=throttle)     # the change it now has to make

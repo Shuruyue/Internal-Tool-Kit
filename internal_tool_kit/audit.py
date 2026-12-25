@@ -9,16 +9,19 @@ so that a missing or broken log table blocks the change instead of letting it pa
 
 :meth:`AuditLog.change` writes the entry, runs the block, and if the block raises, writes a second entry with the
 action ``<action>.failed`` and the error type before passing the error on. Read an entry without a ``.failed``
-partner as "done". (A spreadsheet has no transactions: only if the change fails *and* the second write fails too
-does an entry stand for a change that did not happen; the opposite, a change without an entry, cannot occur.)
+partner as "done", and one with it as "ended in an error": usually nothing changed, but a change of several steps may
+have stopped halfway, and after a server error (5xx) or a timeout the write may have arrived all the same, so look at
+the record. (A spreadsheet has no transactions: an entry can stand for a change that did not happen if the second
+write fails too or the process is stopped in between; the opposite, a change without an entry, cannot occur.)
 :meth:`AuditLog.record` writes a single entry, for events that are not changes or are already done.
 
 Entry ids are the UTC time and a random part (``20261113T081500.123456Z-3f9a1c2b``), so writing an entry reads only
 the header row, not the whole log, which only grows. :meth:`AuditLog.entries` lists the newest first by position.
 
-The module offers no way to edit or delete an entry. That alone does not protect the log: protect the table itself
-(in Google Sheets, a protected range editable only by the application's service account). Never put a password,
-a token or a key in ``detail``.
+The module offers no way to edit or delete an entry. That alone does not protect the log: whoever can edit the
+spreadsheet can edit the log. A protected range in Google Sheets keeps other editors from changing it, never the
+owner, and Google does not call it a security measure; the sharing list is the boundary (``docs/KEY_MANAGEMENT.md``).
+Never put a password, a token or a key in ``detail``.
 """
 
 from __future__ import annotations

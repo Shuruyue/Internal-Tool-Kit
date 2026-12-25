@@ -14,6 +14,7 @@ The default language is English and can be changed once at start-up with :func:`
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 
 LANGUAGES = ("en", "zh-TW")
 _default_language = "en"
@@ -74,6 +75,10 @@ class KitError(Exception):
             raise KeyError(f"unknown message {key!r}")
         self.message = Message(key, params)
         super().__init__(self.message.text("en"))
+
+    def __reduce__(self):
+        # an exception is copied and pickled (process pools do) from its args, which hold the text, not the key
+        return partial(type(self), self.key, **self.message.params), ()
 
     @property
     def key(self) -> str:

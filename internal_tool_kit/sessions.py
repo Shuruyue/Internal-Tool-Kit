@@ -98,7 +98,8 @@ def current_account(account_id: str, password_version: int, session_version: int
     """The account as it is now, or None if the session must end: the account no longer exists, is inactive, or
     its password or session version changed since the session began (keep both versions from the login when the
     session lives on the server). Call it on every request, and use the returned account (its role may have
-    changed) rather than one kept from the login."""
+    changed) rather than one kept from the login. An accounts table with this id in two rows is an error of the data
+    that somebody has to repair, not an ended session: ``AccountStore.get`` raises ``storage.duplicate_key``."""
     account = get_account(str(account_id))
     if account is None or not account.active:
         return None

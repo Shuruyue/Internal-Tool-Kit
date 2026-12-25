@@ -52,16 +52,9 @@ def persona_accounts(store: AccountStore, roles: Sequence[str], password: str, *
 
 def fill_table(storage: Storage, table: str, count: int, columns: dict[str, Callable[[random.Random, int], object]],
                *, seed: int = 0, id_column: str | None = None) -> list[dict[str, str]]:
-    """Append ``count`` rows whose values come from ``columns`` (column -> function of (rng, row index)).
-    With ``id_column`` the rows get increasing ids. Returns the rows as stored."""
+    """Append ``count`` rows whose values come from ``columns`` (column -> function of (rng, row index)), in one
+    write. With ``id_column`` the rows get increasing ids. Returns the rows as stored."""
     require_test_data(storage)
     rng = random.Random(seed)  # noqa: S311  (reproducible fake data, not secrets; secrets use the secrets module)
-    rows = []
-    for i in range(count):
-        row = {c: f(rng, i) for c, f in columns.items()}
-        if id_column:
-            storage.insert(table, row, id_column)
-        else:
-            storage.append(table, row)
-        rows.append(row)
-    return storage.read(table, fresh=True)[-count:] if count else []
+    rows = [{c: f(rng, i) for c, f in columns.items()} for i in range(count)]
+    return storage.append_many(table, rows, id_column=id_column)

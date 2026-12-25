@@ -8,7 +8,7 @@ The kit is a set of modules, not an application. This page shows how they depend
 pages / routes / views        draw, read input, show messages                 (yours; no rule lives here)
         │
 services                      every rule: who may, what is allowed, what is logged    (yours, using the kit)
-        │   roles.require · audit.change · sessions.current_account
+        │   roles.require · log.change · sessions.current_account
         │
 storage                       read and write tables                           (internal_tool_kit.storage)
         │
@@ -41,6 +41,7 @@ What each step costs on Google Sheets:
 | `login.authenticate` | 1 | 0 (1 more if an old hash is upgraded) |
 | `log.record`, or the entry of `log.change` | 1 (the header row only) | 1 |
 | `storage.insert` / `storage.update` | 1 | 1 |
+| `storage.append_many`, however many rows | 1 | 1 |
 | `admin.set_role` (target, entry, change, result) | 4 | 2 |
 
 A page that checks the session on every rerun, with `fresh=True`, uses one read per click, so about 60 clicks a minute across all users, before its own reads. With `max_age=5` the session checks cost at most 12 reads a minute however many people are signed in, and a deactivation or a "sign out of all devices" takes effect within 5 seconds. Pages can read their own tables with `max_age` in the same way; writes always read fresh data.
@@ -70,7 +71,9 @@ redaction ◄── ai
 |---|---|
 | scrypt from the standard library as the default hash, N = 2^15, r = 8, p = 3 | no dependency to install; one of the settings the OWASP Password Storage Cheat Sheet lists as equivalent to N = 2^17, r = 8, p = 1, with 32 MiB instead of 128 MiB per hash, so a few simultaneous logins cannot exhaust a small server; bcrypt and Argon2id hashes still verify, and every older hash is upgraded on login |
 | every cell read back as text | Google Sheets returns text; the same code then behaves the same on every backend |
-| integer ids allocated by the storage for records | readable in a spreadsheet; allocated from fresh data under a lock shared by every storage object of the same data |
+| integer ids allocated by the storage for records | readable in a spreadsheet; allocated from fresh data under a lock shared by every storage object of the same data. The next id is the largest plus one, so the id of a deleted last row is given again: mark records as void and accounts as inactive instead of deleting rows |
+| an update writes only the changed cells | writing the whole row back would turn the formulas, numbers and dates people keep beside them into text, and undo what someone else typed in the meantime |
+| login attempts beyond the failures left wait for a running check | a password check is slow on purpose; without waiting, a burst of guesses is checked before the first failure counts |
 | audit entries written before the change, with time-and-random ids | a change can never happen unrecorded; writing an entry does not read the log, which only grows |
 | one exception type with a message key | services stay free of language; one place holds both languages, and a test checks that every message has both with the same fields |
 | no user interface | the kit can be used from any framework, and holds no product decisions |

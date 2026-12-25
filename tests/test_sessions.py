@@ -52,12 +52,14 @@ def test_a_password_change_voids_older_tokens(store, clock):
 
 
 def test_deactivation_ends_the_session_and_a_role_change_shows_at_once(store, clock):
-    token = sessions.issue(store.get(1), SECRET, clock=clock)
+    anna = store.get(1)
+    token = sessions.issue(anna, SECRET, clock=clock)
     store.update(1, role="admin")
     assert check(store, token, clock).role == "admin"
     store.update(1, active=False)
     assert check(store, token, clock) is None
-    assert sessions.current_account("1", 1, 1, get_account=lambda i: store.get(i, fresh=True)) is None
+    assert sessions.current_account("1", anna.password_version, anna.session_version,
+                                    get_account=lambda i: store.get(i, fresh=True)) is None
 
 
 def test_a_renamed_account_keeps_its_token_and_the_old_name_gives_nothing(store, clock):
@@ -137,3 +139,10 @@ def test_max_age_reuses_a_recent_read_and_then_sees_the_deactivation(store, cloc
     assert verify() is not None                        # within max_age the earlier read is reused
     now[0] += 2
     assert verify() is None                            # after max_age the account is read again
+
+
+def test_a_token_of_a_deleted_account_does_not_open_the_account_that_gets_its_id_next(store, clock):
+    token = sessions.issue(store.get(1), SECRET, clock=clock)
+    del store.storage._tables["accounts"][1]           # the row is deleted by hand in the sheet
+    assert store.create("boss", "Boss", "owner", "").account_id == "1"      # the largest id plus one: 1 again
+    assert check(store, token, clock) is None

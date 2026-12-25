@@ -21,7 +21,9 @@ What the base class guarantees, whatever the backend:
   weaken it. Two processes, or a person typing in the spreadsheet at the same time, can still race: a spreadsheet
   has no transactions, which is the main reason to move to a database as an application grows.
 - **No silent data loss.** Writing a column the table does not have, updating a key that matches no row or more
-  than one row, and reading a table that is missing or has a malformed header all raise :class:`KitError`.
+  than one row, writing a text longer than a cell can hold, and reading a table that is missing or has a malformed
+  header all raise :class:`KitError`. An update writes only the cells it changes, so formulas, numbers and dates that
+  people keep in other columns of the row stay what they are.
 - **Text stays text.** A value that starts with ``=``, ``+``, ``-`` or ``@`` is stored as text, never as a formula
   (Excel: the cell type is forced to string; Sheets: values are written RAW). :func:`escape_formula` protects
   exported CSV files the same way.
@@ -56,10 +58,13 @@ register("storage.not_found", "No row of '{table}' has {column} = {key}.",
          "資料表「{table}」中找不到 {column} = {key} 的資料。")
 register("storage.duplicate_key", "{count} rows of '{table}' have {column} = {key}; the key must be unique.",
          "資料表「{table}」中有 {count} 列的 {column} = {key}，鍵值必須唯一。")
+register("storage.too_long", "A text for column '{column}' of '{table}' has {length} characters; a cell holds {limit}.",
+         "資料表「{table}」欄位「{column}」的內容有 {length} 個字元，超過一格的上限 {limit}。")
 register("storage.production_refused", "This tool only runs on test data, and this storage holds production data.",
          "此工具只能用於測試資料，目前連接的是正式資料。")
 
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# the characters OWASP lists for CSV injection; some locales read the full-width forms as formulas too
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠")
 _INTEGER = re.compile(r"-?[0-9]+")
 
 _LOCKS: dict[Hashable, threading.RLock] = {}
@@ -81,7 +86,9 @@ def cell(value) -> str:
 
 def escape_formula(text: str) -> str:
     """Prefix a quote to text that a spreadsheet program would run as a formula when opening a CSV file
-    (OWASP: CSV injection). Use it on every exported cell; the storage backends themselves never need it."""
+    (OWASP: CSV injection). Use it on every exported cell and let the ``csv`` module quote every field
+    (``csv.QUOTE_ALL``), so that a separator typed into a cell cannot start another one; the storage backends
+    themselves never need it."""
     return "'" + text if text.startswith(FORMULA_PREFIXES) else text
 
 
@@ -95,7 +102,9 @@ class Storage(ABC):
     """The interface; subclasses implement only the primitives at the bottom.
 
     ``lock_key`` names what the data lives in (a spreadsheet id, a file path): storage objects with the same key
-    share one lock. None gives the object a lock of its own."""
+    share one lock. None gives the object a lock of its own. ``max_cell``: the most characters a cell can hold."""
+
+    max_cell: int | None = None
 
     def __init__(self, *, production: bool, cache_seconds: float = 0.0, lock_key: Hashable | None = None):
         self.production = production
@@ -145,22 +154,30 @@ class Storage(ABC):
         with self._lock:
             header = self.columns(table, max_age=0)
             self._check_required(table, header, require)
-            return self._append_row(table, header, row)
+            return self._append_rows(table, header, [row])[0]
 
     def insert(self, table: str, row: dict, id_column: str) -> str:
         """Append ``row`` with ``id_column`` set to one more than the largest integer id in the table; returns the
         new id. Reading the ids and appending happen under one lock, on fresh data."""
+        return self.append_many(table, [row], id_column=id_column)[0][id_column]
+
+    def append_many(self, table: str, rows: Iterable[dict], *, id_column: str | None = None) -> list[dict[str, str]]:
+        """Append several rows in one write (one request on Google Sheets, one save of a workbook) and return them as
+        stored. With ``id_column`` they are numbered like :meth:`insert`."""
         with self._lock:
-            header, rows = self._load(table, max_age=0)
-            self._check_known(table, [id_column], header)
-            index = header.index(id_column)
-            ids = [int(v[index].strip()) for _, v in rows if _INTEGER.fullmatch(v[index].strip())]
-            new_id = str(max(ids, default=0) + 1)
-            self._append_row(table, header, {**row, id_column: new_id})
-            return new_id
+            if id_column is None:
+                header, rows = self.columns(table, max_age=0), list(rows)
+            else:
+                header, present = self._load(table, max_age=0)
+                self._check_known(table, [id_column], header)
+                index = header.index(id_column)
+                ids = [int(v[index].strip()) for _, v in present if _INTEGER.fullmatch(v[index].strip())]
+                rows = [{**row, id_column: str(n)} for n, row in enumerate(rows, start=max(ids, default=0) + 1)]
+            return self._append_rows(table, header, rows) if rows else []
 
     def update(self, table: str, key_column: str, key, values: dict) -> dict[str, str]:
-        """Change ``values`` in the one row whose ``key_column`` equals ``key``; returns the row as stored."""
+        """Change ``values`` in the one row whose ``key_column`` equals ``key``, and no other cell of it; returns the
+        row as stored."""
         with self._lock:
             header, rows = self._load(table, max_age=0)
             self._check_known(table, [key_column, *values], header)
@@ -171,10 +188,11 @@ class Storage(ABC):
             if len(hits) > 1:
                 raise KitError("storage.duplicate_key", table=table, column=key_column, key=key, count=len(hits))
             number, old = hits[0]
-            new = [cell(values[c]) if c in values else old[i] for i, c in enumerate(header)]
-            self._write_row(table, number, new)
-            self._cache.pop(table, None)
-            return dict(zip(header, new, strict=True))
+            new = {c: self._fitting(table, c, v) for c, v in values.items()}
+            if new:
+                self._write_cells(table, number, {header.index(c): text for c, text in new.items()})
+                self._cache.pop(table, None)
+            return {**dict(zip(header, old, strict=True)), **new}
 
     # ----------------------------------------------------------------------------------------- helpers
     def _max_age(self, fresh: bool, max_age: float | None) -> float:
@@ -215,12 +233,19 @@ class Storage(ABC):
             self._cache[table] = (time.monotonic(), header, rows)
             return header, rows
 
-    def _append_row(self, table: str, header: list[str], row: dict) -> dict[str, str]:
-        self._check_known(table, row, header)
-        values = [cell(row.get(c)) for c in header]
-        self._append_values(table, values)
+    def _append_rows(self, table: str, header: list[str], rows: list[dict]) -> list[dict[str, str]]:
+        for row in rows:
+            self._check_known(table, row, header)
+        stored = [{c: self._fitting(table, c, row.get(c)) for c in header} for row in rows]
+        self._append_values(table, [list(row.values()) for row in stored])
         self._cache.pop(table, None)
-        return dict(zip(header, values, strict=True))
+        return stored
+
+    def _fitting(self, table: str, column: str, value) -> str:
+        text = cell(value)
+        if self.max_cell is not None and len(text) > self.max_cell:
+            raise KitError("storage.too_long", table=table, column=column, length=len(text), limit=self.max_cell)
+        return text
 
     @staticmethod
     def _check_required(table: str, header: list[str], columns: Iterable[str]) -> None:
@@ -251,12 +276,12 @@ class Storage(ABC):
         """All cells of the table, header first, as a list of rows."""
 
     @abstractmethod
-    def _append_values(self, table: str, values: list[str]) -> None:
-        """Add a row after the last row."""
+    def _append_values(self, table: str, rows: list[list[str]]) -> None:
+        """Add ``rows`` after the last row, in one write."""
 
     @abstractmethod
-    def _write_row(self, table: str, number: int, values: list[str]) -> None:
-        """Overwrite sheet row ``number`` (1 is the header) with ``values``."""
+    def _write_cells(self, table: str, number: int, cells: dict[int, str]) -> None:
+        """Overwrite ``cells`` (column index from 0 -> text) of sheet row ``number`` (1 is the header)."""
 
 
 class MemoryStorage(Storage):
@@ -283,11 +308,13 @@ class MemoryStorage(Storage):
     def _read_values(self, table: str) -> list[list]:
         return [list(r) for r in self._tables[table]]
 
-    def _append_values(self, table: str, values: list[str]) -> None:
-        self._tables[table].append(list(values))
+    def _append_values(self, table: str, rows: list[list[str]]) -> None:
+        self._tables[table] += [list(r) for r in rows]
 
-    def _write_row(self, table: str, number: int, values: list[str]) -> None:
-        self._tables[table][number - 1] = list(values)
+    def _write_cells(self, table: str, number: int, cells: dict[int, str]) -> None:
+        row = self._tables[table][number - 1]
+        for index, text in cells.items():
+            row[index] = text
 
 
 __all__ = ["Storage", "MemoryStorage", "cell", "escape_formula", "require_test_data", "shared_lock",

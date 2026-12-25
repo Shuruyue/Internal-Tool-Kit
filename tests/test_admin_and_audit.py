@@ -2,7 +2,7 @@
 
 import pytest
 
-from internal_tool_kit import accounts, audit, passwords, sessions
+from internal_tool_kit import accounts, audit, login, passwords, sessions
 from internal_tool_kit.accounts import AccountStore
 from internal_tool_kit.admin import AccountAdmin
 from internal_tool_kit.audit import AuditLog
@@ -90,8 +90,11 @@ def test_re_enabling_and_resetting_lift_a_login_pause(world):
     admin.set_active(owner, who(world, "member").account_id, True)
     assert not throttle.is_paused("member")
     throttle.failure("mgr")
-    admin.reset_password(owner, who(world, "mgr").account_id)
+    with pytest.raises(KitError):
+        login.new_password_hash(who(world, "mgr"), "wrong1pass", "ocean4wind", throttle=throttle)
+    account, temp = admin.reset_password(owner, who(world, "mgr").account_id)
     assert not throttle.is_paused("mgr")
+    assert login.new_password_hash(account, temp, "ocean4wind", throttle=throttle)    # not paused either
 
 
 def test_promotion_and_demotion_follow_the_same_limits(world):
@@ -158,7 +161,7 @@ def test_admin_create_rename_and_sign_out_are_logged(world):
     account, _ = admin.create(owner, " NewBie ", "Newbie", "member")
     admin.rename(owner, account.account_id, "new.bie")
     renamed = admin.end_sessions(owner, account.account_id)
-    assert (renamed.username, renamed.session_version) == ("new.bie", 2)
+    assert (renamed.username, renamed.session_version) == ("new.bie", account.session_version + 1)
     actions = [(e["action"], e["target_id"], e["detail"]) for e in world["log"].entries()]
     assert actions == [("account.sessions_end", account.account_id, ""),
                        ("account.rename", account.account_id, "newbie -> new.bie"),

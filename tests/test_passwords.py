@@ -28,7 +28,8 @@ def test_scrypt_round_trip_salt_and_rehash():
 
 
 @pytest.mark.parametrize("stored", ["", "scrypt$", "scrypt$x$8$1$aa$bb", "scrypt$1024$8$1$!!$??", "md5$abc",
-                                    "plaintext-password"])
+                                    "plaintext-password", "scrypt$1024$8$1$AAAA$", f"scrypt${2 ** 70}$0$1$AAAA$AAAA",
+                                    "$2b$", "$argon2id$x"])
 def test_malformed_or_unknown_hashes_never_match(stored):
     assert not passwords.verify_password("plaintext-password", stored)
 
@@ -97,3 +98,26 @@ def test_hashes_made_with_the_former_default_still_verify_and_are_upgraded():
 def test_a_hash_asking_for_more_than_256_mib_is_refused():
     stored = FAST.hash("pw12345678").replace("scrypt$1024$8$", "scrypt$1024$4096$")    # 512 MiB
     assert not passwords.verify_password("pw12345678", stored)
+
+
+@pytest.mark.parametrize("hasher", [FAST, BcryptHasher(rounds=4), Argon2Hasher()])
+def test_a_password_that_is_not_valid_text_does_not_match_instead_of_crashing(hasher):
+    assert not passwords.verify_password("\ud800abc1234", hasher.hash("pw12345678"))     # a lone surrogate
+
+
+@pytest.mark.parametrize("hasher", [FAST, BcryptHasher(rounds=4), Argon2Hasher()])
+def test_a_wrong_password_is_told_from_a_hash_that_cannot_be_checked(hasher):
+    stored = hasher.hash("pw12345678")
+    assert passwords.check_password("pw12345678", stored) is True
+    assert passwords.check_password("pw12345679", stored) is False
+    assert passwords.check_password("pw12345678", stored[:16]) is None           # cut off
+    assert passwords.verify_password("pw12345678", stored[:16]) is False
+    assert passwords.check_password("pw12345678", "") is None
+
+
+def test_common_passwords_are_refused_when_a_list_is_given():
+    passwords.check_policy("Password1")                 # the default rules alone accept it
+    with pytest.raises(KitError) as exc:
+        passwords.check_policy("Password1", blocklist={"password1", "qwerty123"})
+    assert exc.value.key == "password.common"
+    passwords.check_policy("correct horse battery", min_length=15, letter_and_digit=False, blocklist={"password1"})
