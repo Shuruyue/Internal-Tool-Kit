@@ -22,8 +22,8 @@ neither detected nor listed is sent as it is: show the user the redacted text be
 
 The same value always becomes the same placeholder (``[EMAIL_1]``), so the model can still tell two people
 apart; placeholders already present in the text are never reused. Patterns and terms also match full-width letters,
-digits, spaces and signs (０９１２－３４５－６７８), as Chinese and Japanese keyboards type them. Where two finds overlap, one
-placeholder covers both, so that no part of either is sent.
+digits, spaces and signs (０９１２－３４５－６７８), as Chinese and Japanese keyboards type them. Where two finds
+overlap, one placeholder covers both, so that no part of either is sent.
 """
 
 from __future__ import annotations
