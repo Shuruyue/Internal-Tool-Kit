@@ -101,7 +101,7 @@ Each module's docstring explains its rules and their reasons; the tests show eve
 ## Tests
 
 ```bash
-pytest -q        # about 270 tests, under ten seconds; no network, no credentials
+pytest -q        # about 300 tests, under ten seconds; no network, no credentials
 ruff check .
 ```
 

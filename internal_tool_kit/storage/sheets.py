@@ -12,7 +12,8 @@ anything; after a 5xx the write may or may not have happened, and retrying an ap
 the error is raised instead.
 
 **Time limit.** A request runs while the lock of the spreadsheet is held, so one that never ends would stop every
-user. gspread sets no limit of its own; :meth:`SheetsStorage.from_service_account` sets ``timeout`` seconds.
+user. gspread sets no limit of its own; :meth:`SheetsStorage.from_service_account` sets ``timeout`` seconds. A write
+that ran out of time is not repeated, for the same reason as after a 5xx: it may have arrived.
 
 The service account can do whatever its sharing allows, and anyone who can edit the spreadsheet directly can
 bypass every rule of the application (change a role, a password hash, delete the audit log). The sharing list of
@@ -118,6 +119,12 @@ class SheetsStorage(Storage):
                    insert_data_option="INSERT_ROWS", table_range="A1")
 
     def _write_cells(self, table: str, number: int, cells: dict[int, str]) -> None:
-        # one range per cell, all in one request
-        data = [{"range": f"{_column_letters(i)}{number}", "values": [[text]]} for i, text in cells.items()]
-        self._call(WRITE_RETRY_STATUSES, self._sheet(table).batch_update, data, value_input_option="RAW")
+        sheet = self._sheet(table)
+
+        def write():
+            # one range per cell, all in one request; built anew for every attempt, because gspread puts the name of
+            # the sheet into the ranges it is given, and a second time makes them invalid
+            return sheet.batch_update([{"range": f"{_column_letters(i)}{number}", "values": [[text]]}
+                                       for i, text in cells.items()], value_input_option="RAW")
+
+        self._call(WRITE_RETRY_STATUSES, write)

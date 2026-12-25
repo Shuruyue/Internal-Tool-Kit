@@ -1,3 +1,4 @@
+import re
 import time
 
 import pytest
@@ -61,6 +62,29 @@ def test_each_kind_is_detected(text, kind):
 ])
 def test_ordinary_text_is_left_alone(text):
     assert kinds(text) == {}
+
+
+@pytest.mark.parametrize("text, left", [
+    ("a" * 70 + "@example.com", ""),                              # longer than allowed, but still an address
+    ("anna@example.com_ben@example.com", ""),
+    ("統編" + " " * 20 + "04595257", "統編" + " " * 20),           # columns lined up with spaces
+    ("VATNo.04595257", "VATNo."), ("VATnumber: 04595257", "VATnumber: "), ("Tax  ID 04595257", "Tax  ID "),
+    ("ｘA123456789", "ｘ"),
+    ("４１１１　１１１１　１１１１　１１１１", ""),                      # with the full-width space
+    ("Tel.0223456789", "Tel."),
+])
+def test_the_whole_value_is_replaced(text, left):
+    assert re.sub(r"\[[A-Z]+_\d+\]", "", Redactor().redact(text).text) == left
+
+
+@pytest.mark.parametrize("text", ["0.037 768.989", "12.089 860.187", "1.0223456789", "021234567", "0312345678"])
+def test_decimals_and_numbers_of_another_length_are_not_phone_numbers(text):
+    assert kinds(text) == {}
+
+
+def test_full_and_half_width_forms_of_a_value_share_a_placeholder():
+    r = Redactor().redact("0912345678 是 ０９１２３４５６７８")
+    assert r.text == "[PHONE_1] 是 [PHONE_1]"
 
 
 def test_same_value_same_placeholder_and_restore():

@@ -292,6 +292,15 @@ def test_sheets_retries_a_write_only_after_a_quota_refusal():
         store.append("items", {"name": "b"})
 
 
+def test_an_update_refused_for_the_quota_is_repeated_with_the_same_cells():
+    book = FakeSpreadsheet(TABLES)
+    store = SheetsStorage(book, production=False, sleep=lambda s: None)
+    store.append_many("items", [{"item_id": "1", "name": "a"}, {"item_id": "2", "name": "b"}])
+    book.fail(None, 429, 429)                            # the read before the update passes, the write is refused twice
+    store.update("items", "item_id", "2", {"name": "c", "note": "x"})
+    assert [(r["name"], r["note"]) for r in store.read("items")] == [("a", ""), ("c", "x")]
+
+
 def test_retries_give_up_after_the_limit_with_capped_waits():
     waits = []
     book = FakeSpreadsheet(TABLES)

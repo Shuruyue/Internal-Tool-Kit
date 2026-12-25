@@ -55,10 +55,15 @@ class FakeWorksheet:
 
     def batch_update(self, data, value_input_option=None):
         self._check(value_input_option)
-        self._request("write")
-        self.writes.append("update " + " ".join(d["range"] for d in data))
         for d in data:
-            letters, number = re.fullmatch(r"([A-Z]+)(\d+)", d["range"]).groups()
+            d["range"] = f"'{self.title}'!{d['range']}"         # as gspread does: it changes the list it is given
+        self._request("write")
+        cells = [re.fullmatch(rf"'{re.escape(self.title)}'!([A-Z]+)(\d+)", d["range"]) for d in data]
+        if not all(cells):
+            raise FakeAPIError(400)                             # "Unable to parse range"
+        self.writes.append("update " + " ".join(m[1] + m[2] for m in cells))
+        for d, m in zip(data, cells, strict=True):
+            letters, number = m.groups()
             column = 0
             for c in letters:
                 column = column * 26 + ord(c) - ord("A") + 1
@@ -73,14 +78,15 @@ class FakeSpreadsheet:
         self.sheets = {name: FakeWorksheet(name, [cols], self) for name, cols in tables.items()}
         self.listings = 0
         self.requests = {"read": 0, "write": 0}
-        self.failures: list[int] = []          # HTTP statuses the next requests fail with, in order
+        self.failures: list[int | None] = []   # HTTP statuses the next requests fail with, in order (None: succeeds)
 
     def request(self, kind: str) -> None:
-        if self.failures:
-            raise FakeAPIError(self.failures.pop(0))
+        code = self.failures.pop(0) if self.failures else None
+        if code:
+            raise FakeAPIError(code)
         self.requests[kind] += 1
 
-    def fail(self, *statuses: int) -> None:
+    def fail(self, *statuses: int | None) -> None:
         self.failures.extend(statuses)
 
     def reset_counts(self) -> None:

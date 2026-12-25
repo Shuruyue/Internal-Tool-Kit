@@ -22,7 +22,7 @@ neither detected nor listed is sent as it is: show the user the redacted text be
 
 The same value always becomes the same placeholder (``[EMAIL_1]``), so the model can still tell two people
 apart; placeholders already present in the text are never reused. Patterns and terms also match full-width letters,
-digits and signs (０９１２－３４５－６７８), as Chinese and Japanese keyboards type them. Where two finds overlap, one
+digits, spaces and signs (０９１２－３４５－６７８), as Chinese and Japanese keyboards type them. Where two finds overlap, one
 placeholder covers both, so that no part of either is sent.
 """
 
@@ -40,7 +40,8 @@ register("redaction.none", "Nothing was replaced before sending.", "送出前沒
 
 _NOT_ALNUM_BEFORE, _NOT_ALNUM_AFTER = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
 _PLACEHOLDER = re.compile(r"\[([A-Z]+)_(\d+)\]")
-_HALF_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}     # one character for one: positions stay
+# full-width signs, letters, digits and the space; one character for one, so that positions stay
+_HALF_WIDTH = {0x3000: " ", **{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}}
 
 _ID_LETTERS = {"A": 10, "B": 11, "C": 12, "D": 13, "E": 14, "F": 15, "G": 16, "H": 17, "I": 34, "J": 18, "K": 19,
                "L": 20, "M": 21, "N": 22, "O": 35, "P": 23, "Q": 24, "R": 25, "S": 26, "T": 27, "U": 28, "V": 29,
@@ -99,25 +100,31 @@ def _card(text: str) -> bool:
 # 22 to 27) keep rows of years and other 4-digit numbers out
 _PRINTED_CARDS = (r"\d{13,19}", r"\d{4}(?:[ -]\d{4}){3}", r"\d{4}(?:[ -]\d{4}){3}[ -]\d{3}",
                   r"\d{4}[ -]\d{6}[ -]\d{4,5}")
-_LANDLINE = (r"(?:\(0\d{1,2}\)\s?|0\d{1,2}[-.\s])\d{3,4}[-.\s]?\d{4}"              # (02) 2345-6789, 049-234-5678
-             r"|(?:\(0(?:37|82|89)\)\s?|0(?:37|82|89)[-.\s])"                      # Miaoli, Kinmen, Taitung:
-             r"(?:\d{3}[-.\s]?\d{3}|\d{2}[-.\s]?\d{4})"                             # 6 digits after the area code
-             r"|(?:\(08[23]6\)\s?|08[23]6[-.\s])\d{5}")                            # Wuqiu, Matsu: 5 digits
+_SIX = r"(?:\d{3}[-.\s]?\d{3}|\d{2}[-.\s]?\d{4})"        # Miaoli (037), Kinmen (082), Taitung (089): 6 digits
+_LANDLINE = (r"\(0\d{1,2}\)\s?\d{3,4}[-.\s]?\d{4}|0\d{1,2}[-\s]\d{3,4}[-\s]?\d{4}"     # (02) 2345-6789, 049-234-5678
+             rf"|\(0(?:37|82|89)\)\s?{_SIX}|\(08[23]6\)\s?\d{{5}}"                    # Wuqiu, Matsu: 5 digits
+             # looser forms, not after a digit and a point: "0.037 768.989" are two decimals
+             rf"|(?<!\d\.)(?:0\d{{1,2}}\.\d{{3,4}}[-.\s]?\d{{4}}|0(?:37|82|89)[-.\s]{_SIX}|08[23]6[-.\s]\d{{5}}"
+             r"|02\d{8}|04\d{7,8}|0[35-8]\d{7})")                                    # 0223456789, without a break
 
 PATTERNS = [
-    # at most 64 characters before the @ (RFC 5321), so that a long run of letters is not searched over and over
-    _Pattern("EMAIL", re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")),
+    # the whole run before the @, or up to 64 characters (RFC 5321) from inside a run (behind another address); not any
+    # number from anywhere, or a long run of letters is searched over and over
+    _Pattern("EMAIL", re.compile(r"(?:(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+|[A-Za-z0-9._%+-]{1,64})"
+                                 r"@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")),
     _Pattern("TWID", re.compile(_NOT_ALNUM_BEFORE + r"[A-Z][1289A-D]\d{8}" + _NOT_ALNUM_AFTER, re.IGNORECASE),
              check=lambda s: valid_tw_id(s.upper())),
-    _Pattern("TAXID", re.compile(r"(?:統一編號|統編|(?<![A-Z])(?:VAT|Tax\s?ID|UBN|GUI\s?(?:No|number))(?![A-Z]))"
-                                 r"\D{0,12}(\d{8})(?!\d)", re.IGNORECASE), group=1, check=valid_tax_id),
+    # between the label and the number: up to 12 other characters, and any number of spaces
+    _Pattern("TAXID", re.compile(r"(?:統一編號|統編|(?:VAT|Tax\s*ID|(?<![A-Z])UBN)(?:\s*(?:No|number))?(?![A-Z])"
+                                 r"|(?<![A-Z])GUI\s?(?:No|number)(?![A-Z]))"
+                                 r"(?:\s*[^\d\s]){0,12}\s*(\d{8})(?!\d)", re.IGNORECASE), group=1, check=valid_tax_id),
     _Pattern("CARD", re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)"), check=_card),              # in any grouping
     # a lookahead tries every starting group: "1234 4111 1111 1111 1111" holds a card number from its second group
     *(_Pattern("CARD", re.compile(rf"(?<!\d)(?=((?=[3-6]|2[2-7]){shape})(?!\d))"), group=1, check=_card)
       for shape in _PRINTED_CARDS),
     _Pattern("PHONE", re.compile(
         r"(?<![\d+])(?:(?:0|\(?\+?886\)?[-.\s]?(?:\(0\))?)9\d{2}[-.\s]?\d{3}[-.\s]?\d{3}"     # mobile
-        rf"|{_LANDLINE}|(?<!\.)0[2-8]\d{{7,8}})(?!\d)")),                                  # 0223456789
+        rf"|{_LANDLINE})(?!\d)")),
     _Pattern("PHONE", re.compile(r"\+\d{1,3}(?:[-\s]?\(?\d{1,4}\)?){2,5}(?!\d)"),            # international
              check=lambda s: len(_digits(s)) >= 8),
 ]
@@ -163,14 +170,16 @@ class Redactor:
         self.terms: list[tuple[str, re.Pattern]] = [(kind, _term_regex(v)) for kind, v in terms_found]
 
     def _spans(self, text: str) -> list[tuple[int, int, str]]:
-        found, text = [], text.translate(_HALF_WIDTH)
-        for kind, regex in self.terms:       # not matched on lower(): that may change the length of the text
-            found += [(m.start(), m.end(), kind) for m in regex.finditer(text)]
-        for p in self.patterns:
-            for m in p.regex.finditer(text):
-                s, e = m.span(p.group)
-                if p.check is None or p.check(text[s:e]):
-                    found.append((s, e, p.kind))
+        found: list[tuple[int, int, str]] = []
+        # as written, and in half width; not in lower case: that may change the length of the text
+        for form in dict.fromkeys((text, text.translate(_HALF_WIDTH))):
+            for kind, regex in self.terms:
+                found += [(m.start(), m.end(), kind) for m in regex.finditer(form)]
+            for p in self.patterns:
+                for m in p.regex.finditer(form):
+                    s, e = m.span(p.group)
+                    if p.check is None or p.check(form[s:e]):
+                        found.append((s, e, p.kind))
         # earlier first, then longer, then listed terms over patterns (stable order); overlapping spans become one
         found.sort(key=lambda t: (t[0], -(t[1] - t[0])))
         chosen: list[tuple[int, int, str]] = []
@@ -188,7 +197,7 @@ class Redactor:
         out, last, result = [], 0, Redacted(text)
         for s, e, kind in self._spans(text):
             value = text[s:e]
-            key = (kind, value.lower())
+            key = (kind, value.translate(_HALF_WIDTH).lower())
             if key not in by_value:
                 n = counters.get(kind, 0)
                 while True:

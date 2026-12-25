@@ -36,7 +36,7 @@ register("accounts.username_invalid", "A username needs 3 to 64 characters: lett
 register("accounts.not_found", "There is no account '{username}'.", "找不到帳號「{username}」。")
 
 MAX_USERNAME = 64
-_FIRST_SESSION_VERSIONS = 10 ** 12      # 12 digits: a spreadsheet that turns the cell into a number keeps them all
+_FIRST_SESSION_VERSIONS = 10 ** 9       # fits a 32-bit column, for the day the table moves to a database
 _TRUE = {"1", "true", "yes", "y"}
 _INTEGER = re.compile(r"-?[0-9]+")
 _PROTECTED = {"account_id": "an account keeps its id", "username": "use rename()"}
